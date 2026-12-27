@@ -33,9 +33,26 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  // كل نداء بيرجع دايمًا {ok:...} — مفيش تعليق صامت: مهلة واضحة، ورسالة خطأ مفهومة
   function api(body) {
-    return fetch(API, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json(); });
+    var up = body && body.action === "uploadMedia";
+    var ctl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, up ? 120000 : 30000) : null;
+    var opts = { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) };
+    if (ctl) opts.signal = ctl.signal;
+    return fetch(API, opts).then(function (r) {
+      return r.text().then(function (t) {
+        if (timer) clearTimeout(timer);
+        var out = null;
+        try { out = JSON.parse(t); } catch (e) { out = null; }
+        if (!out) return { ok: false, error: "رد غير متوقع من الخادم (كود " + r.status + ") — جرّب تاني" };
+        return out;
+      });
+    }).catch(function (err) {
+      if (timer) clearTimeout(timer);
+      var aborted = err && (err.name === "AbortError" || String(err).indexOf("abort") !== -1);
+      return { ok: false, error: aborted ? "انتهت مدة الانتظار — الملف كبير أو الشبكة بطيئة. جرّب تاني." : "مشكلة في الاتصال بالخادم — جرّب تاني." };
+    });
   }
   function save() { if (session) sessionStorage.setItem("hk_admin", JSON.stringify(session)); }
   // سطر ACTT الثابت في بطاقات الدخول/التفعيل/كلمة المرور — بتوجيه المالك 00:28، غير قابل للتعديل من اللوحة
@@ -43,15 +60,23 @@
     return '<div class="actt-credit"><img src="../assets/img/actt-logo.webp" alt="شعار ACTT" loading="lazy"><span>تطوير بواسطة ACTT</span></div><div class="actt-secure">الاتصال مشفّر</div>';
   }
   var toastTimer = null;
-  function showToast(ok, text) {
+  function showToast(ok, text, sticky) {
     var t = document.getElementById("hk-toast");
     if (!t) { t = document.createElement("div"); t.id = "hk-toast"; t.className = "toast"; document.body.appendChild(t); }
-    t.className = "toast" + (ok ? "" : " err");
+    t.className = "toast" + (ok === "busy" ? " busy" : ok ? "" : " err");
     t.textContent = text;
     void t.offsetWidth;
     t.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove("show"); }, 3200);
+    if (!sticky) toastTimer = setTimeout(function () { t.classList.remove("show"); }, 3200);
+  }
+  // تعطيل كل أزرار الحفظ أثناء أي عملية حفظ حتى لا يضغط المستخدم مرتين
+  var saveCount = 0;
+  function setSaving(on) {
+    saveCount = Math.max(0, saveCount + (on ? 1 : -1));
+    var active = saveCount > 0;
+    var btns = document.querySelectorAll(".save-bar");
+    for (var i = 0; i < btns.length; i++) { btns[i].disabled = active; btns[i].classList.toggle("is-saving", active); }
   }
   /* ---------- أدوات مشتركة ---------- */
   // أرقام مصرية فقط: 010xxxxxxxx أو +20/0020/20 10xxxxxxxx — تُطبع بصيغة دولية بلا + لروابط واتساب
@@ -86,7 +111,7 @@
     var acts = el("div", "actions");
     var ok = el("button", null, "تأكيد الحفظ");
     var no = el("button", "ghost", "إلغاء");
-    ok.onclick = function () { if (ov.parentNode) document.body.removeChild(ov); onOk(); };
+    ok.onclick = function () { ok.disabled = true; if (ov.parentNode) document.body.removeChild(ov); onOk(); };
     no.onclick = function () { if (ov.parentNode) document.body.removeChild(ov); };
     acts.appendChild(ok); acts.appendChild(no);
     card.appendChild(acts);
@@ -102,6 +127,91 @@
     if (m) return "https://lh3.googleusercontent.com/d/" + m[1] + "=w1200";
     if (/^(https?:|data:|blob:)/i.test(u)) return u;
     return SITE + u.replace(/^\.\//, "");
+  }
+
+  /* ---------- تغييرات غير محفوظة: تنبيه واضح على زر الحفظ ---------- */
+  var dirty = false;
+  function markDirty() {
+    dirty = true;
+    var bs = document.querySelectorAll(".save-bar");
+    for (var i = 0; i < bs.length; i++) { bs[i].classList.add("dirty"); bs[i].textContent = "حفظ القسم — فيه تغييرات لسه متحفظتش"; }
+  }
+  function clearDirty() {
+    dirty = false;
+    var bs = document.querySelectorAll(".save-bar");
+    for (var i = 0; i < bs.length; i++) { bs[i].classList.remove("dirty"); bs[i].textContent = "حفظ القسم"; }
+  }
+  function leaveGuard() {
+    if (!dirty) return true;
+    return confirm("فيه تغييرات لسه متحفظتش — لو خرجت هتضيع. تكمل؟");
+  }
+
+  /* ---------- رفع ملف للخادم بمهلة ورسالة خطأ واضحة ---------- */
+  function uploadToServer(file, section, onDone) {
+    if (!file) { onDone({ ok: false, error: "مفيش ملف" }); return; }
+    var rd = new FileReader();
+    rd.onerror = function () { onDone({ ok: false, error: "مقدرناش نقرا الملف من الجهاز" }); };
+    rd.onload = function () {
+      var b64 = String(rd.result || "").split(",")[1] || "";
+      if (!b64) { onDone({ ok: false, error: "الملف فاضي أو مش صورة صالحة" }); return; }
+      api({ action: "uploadMedia", token: session.token, section: section, filename: file.name, mimeType: file.type || "application/octet-stream", base64: b64 })
+        .then(function (res) {
+          if (res && res.ok && res.url) onDone(res);
+          else onDone({ ok: false, error: (res && res.error) || "فشل الرفع" });
+        });
+    };
+    rd.readAsDataURL(file);
+  }
+
+  /* ---------- حقل صور متعددة: إضافة / استبدال / حذف ---------- */
+  function galleryField(item, f, sec, redraw) {
+    var wrap = el("div", "gal-field");
+    wrap.appendChild(el("label", null, esc(f.label)));
+    if (!Array.isArray(item[f.k])) item[f.k] = [];
+    var list = item[f.k];
+    var grid = el("div", "gal-grid");
+    if (!list.length) grid.appendChild(el("p", "hint", "مفيش صور بعد — اضغط «+ إضافة صورة»."));
+    list.forEach(function (src, i) {
+      var cell = el("div", "gal-cell");
+      var img = el("img", "gal-thumb"); img.src = mediaUrl(src); img.alt = "";
+      cell.appendChild(img);
+      var acts = el("div", "gal-acts");
+      var file = el("input"); file.type = "file"; file.accept = "image/*"; file.style.display = "none";
+      var rep = el("button", "small ghost", "استبدال"); rep.type = "button";
+      var del = el("button", "small danger", "حذف"); del.type = "button";
+      rep.onclick = function () { file.click(); };
+      file.onchange = function () {
+        if (!file.files[0]) return;
+        rep.disabled = true; del.disabled = true; rep.textContent = "جارٍ الرفع…";
+        uploadToServer(file.files[0], sec, function (res) {
+          if (res.ok) { list[i] = res.url; item[f.k] = list; markDirty(); showToast(true, "تم استبدال الصورة ✓ اضغط «حفظ القسم» لاعتماده"); redraw(); }
+          else { rep.disabled = false; del.disabled = false; rep.textContent = "استبدال"; showToast(false, res.error || "فشل الرفع"); }
+        });
+      };
+      del.onclick = function () {
+        if (!confirm("حذف الصورة دي؟")) return;
+        list.splice(i, 1); item[f.k] = list; markDirty(); redraw();
+      };
+      acts.appendChild(file); acts.appendChild(rep); acts.appendChild(del);
+      cell.appendChild(acts);
+      grid.appendChild(cell);
+    });
+    var addRow = el("div", "file-row");
+    var addFile = el("input"); addFile.type = "file"; addFile.accept = "image/*"; addFile.style.display = "none";
+    var addBtn = el("button", "small ghost", "+ إضافة صورة"); addBtn.type = "button";
+    addBtn.onclick = function () { addFile.click(); };
+    addFile.onchange = function () {
+      if (!addFile.files[0]) return;
+      addBtn.disabled = true; addBtn.textContent = "جارٍ الرفع…";
+      uploadToServer(addFile.files[0], sec, function (res) {
+        addBtn.disabled = false; addBtn.textContent = "+ إضافة صورة";
+        if (res.ok) { list.push(res.url); item[f.k] = list; markDirty(); showToast(true, "تمت إضافة الصورة ✓ اضغط «حفظ القسم» لاعتماده"); redraw(); }
+        else showToast(false, res.error || "فشل الرفع");
+      });
+    };
+    addRow.appendChild(addFile); addRow.appendChild(addBtn);
+    wrap.appendChild(grid); wrap.appendChild(addRow);
+    return wrap;
   }
   function load() {
     try { session = JSON.parse(sessionStorage.getItem("hk_admin") || "null"); } catch (e) { session = null; }
@@ -226,11 +336,11 @@
     function drawTabs() {
       tabs.innerHTML = "";
       var hb = el("button", current === "home" ? "on" : "", "الرئيسية");
-      hb.onclick = function () { current = "home"; drawTabs(); drawBody(); };
+      hb.onclick = function () { if (!leaveGuard()) return; current = "home"; drawTabs(); drawBody(); };
       tabs.appendChild(hb);
       allowed.forEach(function (s) {
         var b = el("button", s === current ? "on" : "", esc(SECTIONS[s].label));
-        b.onclick = function () { current = s; drawTabs(); drawBody(); };
+        b.onclick = function () { if (!leaveGuard()) return; current = s; drawTabs(); drawBody(); };
         tabs.appendChild(b);
       });
     }
@@ -272,10 +382,13 @@
   function saveSection(sec, keys, done) {
     var value = {};
     keys.forEach(function (k) { value[k] = content[k]; });
+    setSaving(true);
+    showToast("busy", "جارٍ الحفظ…", true);
     api({ action: "saveSection", token: session.token, section: sec, value: value }).then(function (res) {
+      setSaving(false);
       if (res && res.ok) { try { localStorage.removeItem("hikaya_remote_cache"); } catch (e) {} }
       done(res);
-    }).catch(function () { done({ ok: false, error: "مشكلة في الاتصال" }); });
+    }).catch(function () { setSaving(false); done({ ok: false, error: "مشكلة في الاتصال" }); });
   }
 
   /* ---------- محرر عام للقوائم ---------- */
@@ -293,7 +406,7 @@
     function persist(note) {
       confirmSave("مراجعة قبل الحفظ", [["القسم", SECTIONS[sec].label], ["عدد العناصر", String((content[spec.key] || []).length)]], function () {
         saveSection(sec, spec.saveKeys || [spec.key], function (res) {
-          if (res.ok) { showToast(true, "تم الحفظ ✓"); if (afterSave) afterSave(); }
+          if (res.ok) { clearDirty(); showToast(true, "تم الحفظ ✓"); if (afterSave) afterSave(); }
           else showToast(false, res.error || "فشل الحفظ — لم تُحفظ التعديلات");
         });
       });
@@ -305,6 +418,7 @@
         var it = el("div", "item");
         it.appendChild(el("h4", null, esc(spec.title(item, idx))));
         spec.fields.forEach(function (f) {
+          if (f.type === "media-gallery") { it.appendChild(galleryField(item, f, sec, draw)); return; }
           var lab = el("label", null, esc(f.label));
           it.appendChild(lab);
           var inp;
@@ -337,21 +451,16 @@
               if (!file.files[0]) return;
               fname.textContent = file.files[0].name;
               pick.disabled = true; pick.textContent = "جارٍ الرفع…";
-              var rd = new FileReader();
-              rd.onload = function () {
-                var b64 = rd.result.split(",")[1];
-                api({ action: "uploadMedia", token: session.token, section: sec, filename: file.files[0].name, mimeType: file.files[0].type, base64: b64 })
-                  .then(function (res) {
-                    pick.disabled = false; pick.textContent = f.type === "media-img" ? "اختيار صورة من الجهاز" : "اختيار ملف صوتي";
-                    if (res.ok) {
-                      inp.value = res.url; item[f.k] = res.url;
-                      showToast(true, "تم رفع الملف ✓ اضغط «حفظ القسم» لاعتماده");
-                      draw();
-                    }
-                    else showToast(false, res.error || "فشل الرفع");
-                  });
-              };
-              rd.readAsDataURL(file.files[0]);
+              var pickLabel = f.type === "media-img" ? "اختيار صورة من الجهاز" : "اختيار ملف صوتي";
+              uploadToServer(file.files[0], sec, function (res) {
+                pick.disabled = false; pick.textContent = pickLabel;
+                if (res.ok) {
+                  inp.value = res.url; item[f.k] = res.url;
+                  markDirty();
+                  showToast(true, "تم رفع الملف ✓ اضغط «حفظ القسم» لاعتماده");
+                  draw();
+                } else showToast(false, res.error || "فشل الرفع");
+              });
             };
             row.appendChild(file); row.appendChild(pick); row.appendChild(fname);
             it.appendChild(row);
@@ -428,6 +537,77 @@
     root.appendChild(box);
   }
 
+  /* ---------- قسم «الصور»: صور المعرض + مجموعات الصور (الألبومات) ---------- */
+  function renderGallery(root) {
+    root.innerHTML = "";
+    var photoHost = el("div");
+    root.appendChild(photoHost);
+    listEditor(photoHost, "gallery", {
+      key: "gallery", saveKeys: ["gallery", "galleryGroups"],
+      title: function (g) { return g.caption || "صورة"; },
+      fields: [
+        { k: "src", label: "الصورة", type: "media-img" },
+        { k: "caption", label: "التعليق" }
+      ]
+    });
+    root.appendChild(albumsEditor());
+  }
+
+  // مجموعات الصور الميدانية: عنوان + ملاحظة + صور (إضافة / استبدال / حذف)
+  function albumsEditor() {
+    var box = el("div", "card");
+    box.innerHTML = '<h3 class="sec-title">مجموعات الصور (الألبومات)</h3>' +
+      '<p class="hint">المجموعة تظهر في الموقع لما يكون فيها صور. الصور هنا بتيجي تحت صور المعرض فوق.</p>';
+    var groups = content.galleryGroups || (content.galleryGroups = []);
+    var itemsBox = el("div");
+    box.appendChild(itemsBox);
+    function persistAlbums() {
+      confirmSave("مراجعة قبل الحفظ", [["القسم", "مجموعات الصور"], ["عدد المجموعات", String(groups.length)]], function () {
+        saveSection("gallery", ["gallery", "galleryGroups"], function (res) {
+          if (res.ok) { clearDirty(); showToast(true, "تم الحفظ ✓"); }
+          else showToast(false, res.error || "فشل الحفظ — لم تُحفظ التعديلات");
+        });
+      });
+    }
+    function drawGroups() {
+      itemsBox.innerHTML = "";
+      if (!groups.length) itemsBox.appendChild(el("p", "hint", "مفيش مجموعات بعد — أضف أول مجموعة من الزر تحت."));
+      groups.forEach(function (g, gi) {
+        var it = el("div", "item");
+        it.appendChild(el("h4", null, esc(g.title || "مجموعة بدون عنوان")));
+        it.appendChild(el("label", null, "عنوان المجموعة"));
+        var t = el("input"); t.type = "text"; t.value = g.title || "";
+        t.oninput = function () { g.title = t.value; markDirty(); };
+        it.appendChild(t);
+        it.appendChild(el("label", null, "ملاحظة تحت العنوان (اختياري)"));
+        var n = el("input"); n.type = "text"; n.value = g.note || "";
+        n.oninput = function () { g.note = n.value; markDirty(); };
+        it.appendChild(n);
+        it.appendChild(galleryField(g, { k: "images", label: "صور المجموعة" }, "gallery", drawGroups));
+        var acts = el("div", "actions");
+        var del = el("button", "small danger", "حذف المجموعة");
+        del.onclick = function () {
+          if (!confirm("حذف المجموعة بصورها؟")) return;
+          groups.splice(gi, 1); content.galleryGroups = groups; markDirty(); drawGroups();
+        };
+        acts.appendChild(del);
+        it.appendChild(acts);
+        itemsBox.appendChild(it);
+      });
+    }
+    var add = el("button", "btn-add", "+ إضافة مجموعة");
+    add.onclick = function () {
+      groups.push({ id: "gg-" + Date.now(), title: "", note: "", images: [] });
+      content.galleryGroups = groups; markDirty(); drawGroups();
+    };
+    itemsBox.appendChild(add);
+    var saveB = el("button", "save-bar", "حفظ القسم");
+    saveB.onclick = persistAlbums;
+    box.appendChild(saveB);
+    drawGroups();
+    return box;
+  }
+
   /* ---------- الأقسام ---------- */
   function renderSection(root, sec) {
     if (sec === "stories") return listEditor(root, sec, {
@@ -442,14 +622,7 @@
         { k: "text", label: "النص الكامل", type: "textarea" }
       ]
     });
-    if (sec === "gallery") return listEditor(root, sec, {
-      key: "gallery", saveKeys: ["gallery", "galleryGroups"],
-      title: function (g) { return g.caption || "صورة"; },
-      fields: [
-        { k: "src", label: "الصورة", type: "media-img" },
-        { k: "caption", label: "التعليق" }
-      ]
-    });
+    if (sec === "gallery") return renderGallery(root);
     if (sec === "activities") return listEditor(root, sec, {
       key: "activities",
       title: function (a) { return a.title || "نشاط"; },
@@ -458,7 +631,8 @@
         { k: "title", label: "العنوان" },
         { k: "desc", label: "الوصف", type: "textarea" },
         { k: "place", label: "المكان" },
-        { k: "date", label: "التاريخ" }
+        { k: "date", label: "التاريخ" },
+        { k: "images", label: "صور النشاط (تظهر في الموقع)", type: "media-gallery" }
       ]
     });
     if (sec === "press") return listEditor(root, sec, {
@@ -626,7 +800,7 @@
         ["عدد الأقسام الظاهرة", String(visible)]
       ], function () {
         saveSection("meta", ["meta", "sectionVisibility", "logos", "heroImage"], function (res) {
-          if (res.ok) showToast(true, "تم الحفظ ✓");
+          if (res.ok) { clearDirty(); showToast(true, "تم الحفظ ✓"); }
           else showToast(false, res.error || "فشل الحفظ — لم تُحفظ التعديلات");
         });
       });
