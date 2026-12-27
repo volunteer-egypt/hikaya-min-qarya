@@ -155,6 +155,10 @@ audio{width:100%;height:42px;display:block}
 .partner-card strong{color:var(--green);font-size:16.5px;line-height:1.6;display:block}
 .partner-card .partner-cta{display:inline-block;margin-top:10px;color:var(--rust);font-size:13px;font-weight:800}
 .partner-badge{display:inline-block;margin-top:8px;background:#0e8579;color:#fff;font-weight:900;font-size:13.5px;line-height:1.5;padding:3px 16px;border-radius:999px;letter-spacing:.2px;box-shadow:0 3px 0 #0a635b}
+.partner-badge[data-note-toggle]{cursor:pointer}
+.partner-badge[data-note-toggle]:hover{filter:brightness(1.12)}
+.partner-note-pop{display:block;margin-top:8px;background:#f6f1e4;border:1px solid #e2d8bf;color:#4a3f28;font-size:13.5px;font-weight:700;line-height:1.9;padding:8px 14px;border-radius:12px}
+.partner-note-pop[hidden]{display:none}
 .partner-modal-card .partner-badge{font-size:15px;padding:4px 20px;margin:2px auto 10px}
 .partners-note{text-align:center;color:var(--muted);margin-top:24px;font-weight:700}
 .partner-modal{position:fixed;inset:0;background:rgba(30,40,30,.7);display:none;align-items:center;justify-content:center;z-index:200;padding:24px}
@@ -491,3 +495,8 @@ body{padding-bottom:0}
 
 /* لا يغطي زر المساعد العائم محتوى التذييل في صفحة الحكاية (لا شريط توقيع فيها) */
 body[data-page="story"] footer{padding-bottom:108px}
+
+/* صور النشاط الإضافية داخل بطاقة النشاط */
+.activity-card-media img{cursor:zoom-in}
+.activity-thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;margin-top:12px}
+.activity-thumbs img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;cursor:zoom-in;border:1px solid #e9dcc3;background:#e6d7b6}
