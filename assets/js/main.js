@@ -70,10 +70,6 @@
     d.partners.forEach(function (p) {
       if (!p || String(p.postUrl || "").indexOf(TECH_PARTNER_URL) === -1) return;
       p.isTechPartner = true;
-      if (!p.name) p.name = "المركز العربي للتكنولوجيا والتدريب";
-      if (!p.logo) p.logo = "assets/img/actt-logo.webp";
-      if (!p.note) p.note = "شريك تقني تطوّع بخبرته لتحفظ حكايات أهلنا وتوصل أصواتهم.";
-      if (!p.badge) p.badge = "الشريك التقني";
     });
     return d;
   }
@@ -297,19 +293,33 @@ ${(() => {
 
     // الأنشطة
     const acts = d.activities || [];
-    document.getElementById("activitiesGrid").innerHTML = acts.length ? acts.map(a => {
+    const actHost = document.getElementById("activitiesGrid");
+    actHost.innerHTML = acts.length ? acts.map(a => {
       const story = d.stories.find(s => s.id === a.storyId);
+      const imgs = (a.images || []).filter(Boolean);
       return `
       <article class="activity-card">
-        ${a.images && a.images[0] ? `<div class="activity-card-media"><img src="${esc(hkImg(a.images[0]))}" alt="صورة توثيق: ${esc(a.title)}" loading="lazy"></div>` : ""}
+        ${imgs.length ? `<div class="activity-card-media"><img src="${esc(hkImg(imgs[0]))}" alt="صورة توثيق: ${esc(a.title)}" loading="lazy" data-zoom></div>` : ""}
         <div class="activity-card-body">
           ${story ? `<span class="activity-story-tag">${esc(story.title)}</span>` : ""}
           <h3>${esc(a.title)}</h3>
           <p>${esc(a.desc)}</p>
           ${(a.place || a.date) ? `<div class="activity-meta">${a.place ? `<span>📍 ${esc(a.place)}</span>` : ""}${a.date ? `<span>📅 ${esc(a.date)}</span>` : ""}</div>` : ""}
+          ${imgs.length > 1 ? `<div class="activity-thumbs">${imgs.map((im, i) => `<img src="${esc(hkImg(im))}" alt="${esc(a.title)} — صورة ${AR_NUM[i] || i + 1}" loading="lazy" data-zoom>`).join("")}</div>` : ""}
         </div>
       </article>`;
     }).join("") : `<p class="empty">سيتم توثيق الأنشطة القادمة هنا.</p>`;
+    if (!actHost.dataset.zoomBound) {
+      actHost.dataset.zoomBound = "1";
+      actHost.addEventListener("click", e => {
+        const img = e.target.closest("img[data-zoom]");
+        if (!img) return;
+        const lb = document.getElementById("pressLightbox");
+        document.getElementById("pressLightboxImage").src = img.src;
+        document.getElementById("pressLightboxCaption").textContent = img.alt || "";
+        lb.classList.add("open");
+      });
+    }
 
     // عن المبادرة
     document.getElementById("aboutBlock").innerHTML = `
@@ -463,7 +473,8 @@ ${(() => {
           ? `<img class="p-logo" src="${esc(hkImg(p.logo))}" alt="شعار ${esc(p.name)}" loading="lazy"${p.isTechPartner ? ' data-fallback="assets/img/actt-logo.webp"' : ""}>`
           : `<div class="partner-logo-ph"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/></svg><span>الشعار لاحقًا</span></div>`}</div>
         <strong>${esc(p.name)}</strong>
-        ${p.badge ? '<span class="partner-badge">' + esc(p.badge) + "</span>" : ""}
+        ${p.badge ? '<span class="partner-badge"' + (p.note ? ' role="button" tabindex="0" data-note-toggle title="اضغط لعرض الملاحظة"' : "") + '>' + esc(p.badge) + "</span>" : ""}
+        ${p.note ? '<span class="partner-note-pop" hidden>' + esc(p.note) + "</span>" : ""}
         <span class="partner-cta">اضغط لعرض الشعار والصفحة</span>
       </div>`).join("");
 
@@ -492,6 +503,19 @@ ${(() => {
     grid.querySelectorAll(".partner-card").forEach(c => {
       c.addEventListener("click", () => open(+c.dataset.i));
       c.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(+c.dataset.i); } });
+    });
+    // الضغط على شارة نوع الشراكة يُبرز ملاحظة الشريك تحتها (دون فتح النافذة)
+    grid.querySelectorAll(".partner-badge[data-note-toggle]").forEach(b => {
+      const toggle = e => {
+        e.stopPropagation();
+        const pop = b.parentElement.querySelector(".partner-note-pop");
+        if (!pop) return;
+        const isOpen = !pop.hasAttribute("hidden");
+        grid.querySelectorAll(".partner-note-pop").forEach(n => n.setAttribute("hidden", ""));
+        if (!isOpen) pop.removeAttribute("hidden");
+      };
+      b.addEventListener("click", toggle);
+      b.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(e); } });
     });
     const close = () => modal.classList.remove("open");
     document.getElementById("partnerModalClose").addEventListener("click", close);
@@ -614,8 +638,10 @@ ${(() => {
         <div class="story-text">${paras}</div>
         ${related.length ? `<div class="section" style="padding:26px 0 0"><h2 style="color:var(--green);font-size:22px">الحكاية على أرض الواقع</h2><div class="activities-grid" style="margin-top:14px">${related.map(a => `
           <article class="activity-card">
-            ${a.images && a.images[0] ? `<div class="activity-card-media"><img src="${esc(hkImg(a.images[0]))}" alt="${esc(a.title)}" loading="lazy"></div>` : ""}
-            <div class="activity-card-body"><h3>${esc(a.title)}</h3><p>${esc(a.desc)}</p></div>
+            ${a.images && a.images[0] ? `<div class="activity-card-media"><img src="${esc(hkImg(a.images[0]))}" alt="${esc(a.title)}" loading="lazy" data-zoom></div>` : ""}
+            <div class="activity-card-body"><h3>${esc(a.title)}</h3><p>${esc(a.desc)}</p>
+            ${(a.images || []).filter(Boolean).length > 1 ? `<div class="activity-thumbs">${a.images.filter(Boolean).map((im, i) => `<img src="${esc(hkImg(im))}" alt="${esc(a.title)} — صورة ${AR_NUM[i] || i + 1}" loading="lazy" data-zoom>`).join("")}</div>` : ""}
+            </div>
           </article>`).join("")}</div></div>` : ""}
         <button type="button" class="share-btn share-btn-lg" data-share-id="${s.id}" data-share-title="${esc(s.title)}">مشاركة الحكاية ↗</button>
         <a class="back-link" href="index.html#stories">← العودة لمكتبة الحكايات</a>
